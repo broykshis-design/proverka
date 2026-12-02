@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>FORENSIC LAB // Детектор дипфейков</title>
+  <style>
+    :root { --bg: #0b0e14; --panel: #131822; --border: #232d3f; --accent: #00f0ff; --warn: #ff2a5f; --text: #e2e8f0; }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: monospace; }
+    body { background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
+    header { padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; }
+    header h1 { font-size: 16px; color: var(--accent); }
+    .main { display: flex; flex: 1; overflow: hidden; }
+    .side { width: 310px; background: var(--panel); border-right: 1px solid var(--border); padding: 16px; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; }
+    .drop { border: 2px dashed var(--border); padding: 20px; text-align: center; cursor: pointer; font-size: 12px; }
+    .drop:hover { border-color: var(--accent); }
+    button { background: #1a2230; color: var(--text); border: 1px solid var(--border); padding: 10px; text-align: left; cursor: pointer; font-size: 12px; width: 100%; margin-bottom: 6px; }
+    button:hover:not(:disabled), button.active { border-color: var(--accent); color: var(--accent); }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    .box { background: #090c10; border: 1px solid var(--border); padding: 10px; font-size: 11px; line-height: 1.5; word-break: break-all; }
+    .box span { color: var(--accent); }
+    .alert { color: var(--warn); font-weight: bold; }
+    .view { flex: 1; display: flex; justify-content: center; align-items: center; padding: 20px; position: relative; overflow: auto; }
+    canvas { max-width: 100%; max-height: 100%; border: 1px solid var(--border); }
+    input[type="range"] { width: 100%; accent-color: var(--accent); }
+  </style>
+</head>
+<body>
+<header><h1>// FORENSIC_LAB v1.1</h1><span>LOCAL ENGINE</span></header>
+<div class="main">
+  <aside class="side">
+    <div class="drop" id="drop">[+] КЛИКНИТЕ ИЛИ ПЕРЕТАЩИТЕ ФОТО<input type="file" id="inp" accept="image/*" hidden></div>
+    <div>
+      <button id="bOrig" class="active" disabled>01. Оригинал</button>
+      <button id="bEla" disabled>02. ELA (Анализ сжатия)</button>
+      <button id="bNoise" disabled>03. Карта шумов (Лапласиан)</button>
+      <button id="bLsb" disabled>04. Стеганография (Младшие биты)</button>
+    </div>
+    <div id="sWrap" style="display:none;font-size:12px;">Усиление: <b id="sVal">15</b>x<input type="range" id="sInp" min="1" max="50" value="15"></div>
+    <div class="box" id="meta">Ожидание файла...</div>
+    <div class="box" id="sigBox">Бинарные сигнатуры: нет данных</div>
+  </aside>
+  <main class="view"><canvas id="cv"></canvas></main>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const ctx = $('cv').getContext('2d', { willReadFrequently: true });
+let origImg = null, origData = null, mode = 'orig';
+
+$('drop').onclick = () => $('inp').click();
+$('drop').ondragover = e => e.preventDefault();
+$('drop').ondrop = e => { e.preventDefault(); if (e.dataTransfer.files[0]) load(e.dataTransfer.files[0]); };
+$('inp').onchange = e => { if (e.target.files[0]) load(e.target.files[0]); };
+
+function load(file) {
+  // 1. Бинарный анализ байтов на следы редакторов и ИИ
+  const binReader = new FileReader();
+  binReader.onload = e => {
+    const text = new TextDecoder('latin1').decode(new Uint8Array(e.target.result));
+    const signs = ['Photoshop', 'Adobe', 'GIMP', 'Midjourney', 'Stable Diffusion', 'DALL-E', 'ComfyUI', 'Lavc', 'Exif', 'XMP'];
+    const found = signs.filter(s => text.includes(s));
+    $('sigBox').innerHTML = found.length 
+      ? `<div class="alert">НАЙДЕНЫ СИГНАТУРЫ:</div>${found.join(', ')}` 
+      : `Скрытых тегов ПО/ИИ в заголовках не найдено.`;
+  };
+  binReader.readAsArrayBuffer(file);
+
+  // 2. Отрисовка изображения
+  const urlReader = new FileReader();
+  urlReader.onload = e => {
+    const img = new Image();
+    img.onload = () => {
+      origImg = img;
+      $('cv').width = img.width; $('cv').height = img.height;
+      ctx.drawImage(img, 0, 0);
+      origData = ctx.getImageData(0, 0, img.width, img.height);
+      ['bOrig', 'bEla', 'bNoise', 'bLsb'].forEach(id => $(id).disabled = false);
+      setMode('orig');
+      $('meta').innerHTML = `ФАЙЛ: <span>${file.name}</span><br>ВЕС: <span>${(file.size/1024).toFixed(1)} KB</span><br>РАЗМЕР: <span>${img.width}x${img.height}</span>`;
+    };
+    img.src = e.target.result;
+  };
+  urlReader.readAsDataURL(file);
+}
+
+function setMode(m) {
+  mode = m;
+  ['bOrig', 'bEla', 'bNoise', 'bLsb'].forEach(id => $(id).classList.remove('active'));
+  $({ orig:'bOrig', ela:'bEla', noise:'bNoise', lsb:'bLsb' }[m]).classList.add('active');
+  $('sWrap').style.display = (m === 'ela' || m === 'noise') ? 'block' : 'none';
+  if (m === 'orig') ctx.putImageData(origData, 0, 0);
+  if (m === 'ela') runELA();
+  if (m === 'noise') runNoise();
+  if (m === 'lsb') runLSB();
+}
+
+$('bOrig').onclick = () => setMode('orig');
+$('bEla').onclick = () => setMode('ela');
+$('bNoise').onclick = () => setMode('noise');
+$('bLsb').onclick = () => setMode('lsb');
+$('sInp').oninput = () => { $('sVal').textContent = $('sInp').value; setMode(mode); };
+
+function runELA() {
+  const scale = +$('sInp').value, tmp = document.createElement('canvas');
+  tmp.width = $('cv').width; tmp.height = $('cv').height;
+  const tCtx = tmp.getContext('2d');
+  tCtx.drawImage(origImg, 0, 0);
+  const cImg = new Image();
+  cImg.onload = () => {
+    tCtx.drawImage(cImg, 0, 0);
+    const cData = tCtx.getImageData(0, 0, tmp.width, tmp.height).data, oData = origData.data;
+    const out = ctx.createImageData(tmp.width, tmp.height);
+    for (let i = 0; i < oData.length; i += 4) {
+      out.data[i] = Math.min(255, Math.abs(oData[i] - cData[i]) * scale);
+      out.data[i+1] = Math.min(255, Math.abs(oData[i+1] - cData[i+1]) * scale);
+      out.data[i+2] = Math.min(255, Math.abs(oData[i+2] - cData[i+2]) * scale);
+      out.data[i+3] = 255;
+    }
+    ctx.putImageData(out, 0, 0);
+  };
+  cImg.src = tmp.toDataURL('image/jpeg', 0.90);
+}
+
+function runNoise() {
+  const w = $('cv').width, h = $('cv').height, src = origData.data, out = ctx.createImageData(w, h), scale = +$('sInp').value / 3;
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = (y * w + x) * 4;
+      for (let c = 0; c < 3; c++) {
+        const diff = Math.abs(src[i+c]*4 - src[((y-1)*w+x)*4+c] - src[((y+1)*w+x)*4+c] - src[(y*w+x-1)*4+c] - src[(y*w+x+1)*4+c]);
+        out.data[i+c] = Math.min(255, diff * scale);
+      }
+      out.data[i+3] = 255;
+    }
+  }
+  ctx.putImageData(out, 0, 0);
+}
+
+function runLSB() {
+  const oData = origData.data, out = ctx.createImageData($('cv').width, $('cv').height);
+  for (let i = 0; i < oData.length; i += 4) {
+    out.data[i] = (oData[i] & 1) * 255;
+    out.data[i+1] = (oData[i+1] & 1) * 255;
+    out.data[i+2] = (oData[i+2] & 1) * 255;
+    out.data[i+3] = 255;
+  }
+  ctx.putImageData(out, 0, 0);
+}
+</script>
+</body>
+</html>
